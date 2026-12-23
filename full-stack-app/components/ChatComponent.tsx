@@ -1,6 +1,7 @@
 "use client"
 import { apiFetch } from '@/lib/api'
 import { ApiError, getChat } from '@/lib/chats'
+import { getLocalChat, saveLocalTurn } from '@/lib/chat-storage'
 import type { TurnOut } from '@/lib/chats'
 import { parseChatRoute } from '@/lib/chat-route'
 import { readEvents } from '@/lib/stream'
@@ -33,11 +34,37 @@ type LoadState = "ready" | "loading" | "missing" | "error"
 // what is happening after each pipeline step finishes
 const STEP_LABELS: Record<string, string> = {
     start: "Checking past results...",
-    check_cache: "Generating a search query...",
+    check_cache: "Understanding your idea...",
+    understand_intent: "Waiting for confirmation...",
+    confirm_intent: "Generating a search query...",
     generate_query: "Searching the web...",
+    discover_and_classify: "Analyzing competitors...",
+    investigate_competitors: "Scraping competitor pages...",
+    evaluate_research: "Evaluating research...",
     search_products: "Analyzing competitors...",
     compare_products: "Scoring the market...",
     calculate_scores: "Writing differentiators...",
+}
+
+const formatShortUrl = (url: string): string => {
+    try {
+        const { hostname, pathname } = new URL(url)
+        return pathname && pathname !== "/" ? `${hostname}/…` : hostname
+    } catch {
+        return url.length > 36 ? `${url.slice(0, 36)}…` : url
+    }
+}
+
+const markdownComponents = {
+    a: ({ href, children }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+        const text = String(children ?? "")
+        const label = href && text.startsWith("http") ? formatShortUrl(href) : children
+        return (
+            <a href={href} target="_blank" rel="noopener noreferrer" title={href} className="text-[#58a6ff] underline break-all">
+                {label}
+            </a>
+        )
+    },
 }
 
 // turns a saved question and answer into what the screen shows
@@ -58,6 +85,8 @@ const ChatComponent = () => {
     // /main is a new chat, /main/123 is a saved chat
     const route = parseChatRoute(pathname)
     const chatId = route.kind === "chat" ? route.id : null
+    const [pendingThreadId, setPendingThreadId] = useState<string | null>(null)
+    const [model, setModel] = useState<string>("openai/gpt-oss-120b")
 
     const [Message, setMessage] = useState("")
     const [messages, setMessages] = useState<Turn[]>([])
@@ -102,18 +131,39 @@ const ChatComponent = () => {
         }
     }, [chatId])
 
-    // load the saved questions of the chat in the URL
+    // load the saved questions of the chat in the URL (IndexedDB first, fallback to backend)
     useEffect(() => {
         if (chatId === null || loadState !== "loading") return
 
         let cancelled = false
 
-        getChat(chatId)
-            .then((chat) => {
+        getLocalChat(String(chatId))
+            .catch(() => null)
+            .then((local) => {
                 if (cancelled) return
-                setMessages(chat.turns.map(toTurn))
-                setLoadState("ready")
-                scrollToBottom()
+                if (local && local.turns.length > 0) {
+                    setMessages(
+                        local.turns.map((t, idx) => ({
+                            id: Number(t.id) || idx + 1,
+                            question: t.question,
+                            response: t.response,
+                            features: t.features ?? "",
+                            scoring: t.scoring,
+                            streaming: false,
+                            step: "",
+                            unsaved: false,
+                        }))
+                    )
+                    setLoadState("ready")
+                    scrollToBottom()
+                    return
+                }
+                return getChat(chatId).then((chat) => {
+                    if (cancelled) return
+                    setMessages(chat.turns.map(toTurn))
+                    setLoadState("ready")
+                    scrollToBottom()
+                })
             })
             .catch((error) => {
                 if (cancelled) return
@@ -161,23 +211,59 @@ const ChatComponent = () => {
         }
 
         try {
+            const payload = pendingThreadId
+                ? { query: question, chat_id: chatId, thread_id: pendingThreadId, resume: question, model }
+                : { query: question, chat_id: chatId, model }
+            if (pendingThreadId) setPendingThreadId(null)
+
             const response = await apiFetch('/radar/stream', {
                 method: 'POST',
-                body: JSON.stringify({ query: question, chat_id: chatId }),
+                body: JSON.stringify(payload),
                 signal: controller.signal,
             })
 
-            if (!response.ok) throw new Error(`Request failed: ${response.status}`)
+            if (!response.ok) {
+                const err = await response.json().catch(() => null)
+                throw new Error(err?.detail || `Request failed: ${response.status}`)
+            }
+
+            const localTurnId = String(Date.now())
+            let latestResponse = ""
+            let latestFeatures = ""
+            let latestScoring: Scoring | undefined
 
             await readEvents(response, (event) => {
                 if (event.type === "step") {
                     update((t) => ({ ...t, step: STEP_LABELS[event.node] ?? t.step }))
+                } else if (event.type === "interrupt") {
+                    setPendingThreadId(event.thread_id)
+                    const q = event.data?.question ?? "Do you want me to proceed with this analysis?"
+                    const desc = event.data?.refined_description ?? ""
+                    const msg = desc ? `${q}\n\n${desc}\n\nReply "yes" to proceed, or tell me what to change.` : q
+                    latestResponse = msg
+                    update((t) => ({ ...t, response: msg, streaming: false, step: "" }))
+                    saveLocalTurn(String(chatId ?? "draft"), {
+                        id: localTurnId,
+                        question,
+                        response: msg,
+                        features: latestFeatures,
+                        scoring: latestScoring,
+                        status: "interrupted",
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                    }).catch(() => {})
+                    if (runRef.current === run) setStreaming(false)
                 } else if (event.type === "token") {
+                    if (event.field === "response") latestResponse += event.text
+                    if (event.field === "features") latestFeatures += event.text
                     update((t) => ({ ...t, [event.field]: t[event.field] + event.text }))
                 } else if (event.type === "text") {
                     // the finished text replaces what was streamed
+                    if (event.field === "response") latestResponse = event.text
+                    if (event.field === "features") latestFeatures = event.text
                     update((t) => ({ ...t, [event.field]: event.text }))
                 } else if (event.type === "scoring") {
+                    latestScoring = event.data
                     update((t) => ({ ...t, scoring: event.data }))
                 } else if (event.type === "error") {
                     update((t) => ({
@@ -186,6 +272,18 @@ const ChatComponent = () => {
                     }))
                 } else if (event.type === "done") {
                     update((t) => ({ ...t, streaming: false, unsaved: !event.saved }))
+                    saveLocalTurn(String(event.chat_id ?? chatId ?? "draft"), {
+                        id: localTurnId,
+                        question,
+                        searchQuery: (event as { search_query?: string }).search_query,
+                        response: latestResponse,
+                        features: latestFeatures,
+                        scoring: latestScoring,
+                        fromCache: event.from_cache,
+                        status: "complete",
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                    }).catch(() => {})
 
                     if (runRef.current !== run) return
                     setStreaming(false)
@@ -250,7 +348,18 @@ const ChatComponent = () => {
 
                 {status === "loading" && (
                     <div className="flex items-center justify-center gap-2 py-16 text-sm text-[#8b949e]">
-                        <ButtonSpinner />
+                        <select
+                        aria-label="Model"
+                        value={model}
+                        disabled={streaming || status !== "ready"}
+                        onChange={(e) => setModel(e.target.value)}
+                        className="h-11 rounded-md border border-[#30363d] bg-[#161b22] px-3 text-xs text-[#f0f6fc] focus:border-[#58a6ff] focus:outline-none"
+                    >
+                        <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+                        <option value="meta-llama/llama-3.1-8b-instruct">meta-llama/llama-3.1-8b-instruct</option>
+                    </select>
+
+                    <ButtonSpinner />
                         Loading chat...
                     </div>
                 )}
@@ -299,7 +408,7 @@ const ChatComponent = () => {
 
                                 {turn.response && (
                                     <div className="prose prose-invert prose-sm max-w-none">
-                                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                                             {turn.response}
                                         </ReactMarkdown>
                                     </div>
@@ -307,7 +416,7 @@ const ChatComponent = () => {
 
                                 {turn.features && (
                                     <div className="border-t border-[#30363d] pt-3 prose prose-invert prose-sm max-w-none">
-                                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                                             {turn.features}
                                         </ReactMarkdown>
                                     </div>
@@ -319,7 +428,18 @@ const ChatComponent = () => {
 
                                 {turn.streaming && turn.response && (
                                     <p className="flex items-center gap-2 text-xs text-[#8b949e]">
-                                        <ButtonSpinner />
+                                        <select
+                        aria-label="Model"
+                        value={model}
+                        disabled={streaming || status !== "ready"}
+                        onChange={(e) => setModel(e.target.value)}
+                        className="h-11 rounded-md border border-[#30363d] bg-[#161b22] px-3 text-xs text-[#f0f6fc] focus:border-[#58a6ff] focus:outline-none"
+                    >
+                        <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+                        <option value="meta-llama/llama-3.1-8b-instruct">meta-llama/llama-3.1-8b-instruct</option>
+                    </select>
+
+                    <ButtonSpinner />
                                         {turn.step}
                                     </p>
                                 )}
@@ -359,6 +479,17 @@ const ChatComponent = () => {
                             setMessage(e.target.value)
                         }}
                     />
+
+                    <select
+                        aria-label="Model"
+                        value={model}
+                        disabled={streaming || status !== "ready"}
+                        onChange={(e) => setModel(e.target.value)}
+                        className="h-11 rounded-md border border-[#30363d] bg-[#161b22] px-3 text-xs text-[#f0f6fc] focus:border-[#58a6ff] focus:outline-none"
+                    >
+                        <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+                        <option value="meta-llama/llama-3.1-8b-instruct">meta-llama/llama-3.1-8b-instruct</option>
+                    </select>
 
                     <Button
                         className="

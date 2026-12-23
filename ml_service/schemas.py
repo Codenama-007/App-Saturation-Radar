@@ -11,13 +11,27 @@ class Query(BaseModel):
 class StreamQuery(Query):
     # leave empty to start a new chat
     chat_id: int | None = None
+    thread_id: str | None = None
+    resume: str | None = None
+    model: str | None = None
 
 
-class AppState(TypedDict):
+class AppState(TypedDict, total=False):
     idea: str
+    model: str | None
+    intent: Dict
+    intent_confirmed: bool
+    intent_feedback: str
     search_query: str          # User's Query
+    search_queries: List[str]  # Diverse DuckDuckGo search queries
     products: List[Dict]       # from Product Hunt
     web_results: List[Dict]    # from DuckDuckGo
+    classified_competitors: List[Dict]  # direct vs related vs irrelevant
+    research_round: int
+    research_budget: Dict
+    competitor_evidence: List[Dict]
+    research_complete: bool
+    research_limitations: str
     result: str                # total results from product hunt and DuckDuckGo
     features: str              # gap analysis + suggestions
     scoring: Dict

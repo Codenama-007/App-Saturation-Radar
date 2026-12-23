@@ -27,6 +27,13 @@ ml_service/.venv/
 ml_service/__pycache__/
 ml_service/trial_codes/
 ml_service/output.md
+ml_service/tests/
+ml_service/results/
+ml_service/data/*
+ml_service/dataset.json
+ml_service/results.json
+ml_service/semantic_cache_dataset.json
+ml_service/eval_local.py
 *.py[cod]
 
 uml-diagram-prompt.md
@@ -35,3 +42,6 @@ uml-diagram-prompt.md
 .vscode/
 .DS_Store
 *.pem
+
+.agents/
+lighthouse-report.html

@@ -19,6 +19,7 @@ from security import (
 )
 from graph import graph
 from memory import init_db
+from prompt_injection import Outcome, validate_user_input
 from streaming import stream_radar
 from chats import get_owned_chat, router as chats_router
  
@@ -36,7 +37,7 @@ app = FastAPI(lifespan = lifespan)
 # comma-separated frontend addresses, e.g. https://my-app.vercel.app (no trailing slash)
 ALLOWED_ORIGINS = [
     origin.strip().rstrip("/")
-    for origin in os.getenv("ALLOWED_ORIGINS", "https://app-saturation-radar.vercel.app").split(",")
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
     if origin.strip()
 ]
 
@@ -57,13 +58,29 @@ def home():
         "message" : "This is the actual home route "
     }
     
+def _validate_or_raise(text: str, *, mode: str = "idea") -> str:
+    validation = validate_user_input(text, mode=mode)
+    if validation.outcome == Outcome.REJECT:
+        print(f"[VALIDATION] rejected ({mode}): {validation.reason_code}")
+        if validation.reason_code in {"EMPTY_OR_MALFORMED", "MALFORMED_INPUT"}:
+            detail = "This input can't be processed. Please enter a valid startup idea or query."
+        else:
+            detail = (
+                "This input can't be processed because it looks like a prompt injection "
+                "or malicious instruction. Please enter a clean query."
+            )
+        raise HTTPException(status_code=400, detail=detail)
+    return validation.sanitized_text
+
+
 # a demo route for testing the analysis without scoring
 @app.post("/demo_analyze")
-def demo_analysis(query : Query):
-    print(f"[REQUEST] idea: {query.query}")
+async def demo_analysis(query : Query):
+    safe_query = _validate_or_raise(query.query, mode="idea")
+    print("[REQUEST] idea validated")
  
-    result = graph.invoke({
-        "idea": query.query,
+    result = await graph.ainvoke({
+        "idea": safe_query,
         "search_query": "",
         "products": [],
         "web_results": [],
@@ -72,6 +89,8 @@ def demo_analysis(query : Query):
         "from_cache": False,
     })
  
+    print(f"[RESPONSE] search_query: {result.get('search_query')}")
+    print(f"[RESPONSE] search_queries: {result.get('search_queries')}")
     print(f"[RESPONSE] result: {result['result']}")
     print(f"[RESPONSE] features: {result['features']}")
     print(f"[RESPONSE] from_cache: {result.get('from_cache')}")
@@ -144,9 +163,10 @@ def app_saturation_radar(
     query : Query,
     current_user: User = Depends(get_current_user),
 ):
+    safe_query = _validate_or_raise(query.query, mode="idea")
     result = graph.invoke(
         {
-            "idea": query.query,
+            "idea": safe_query,
             "search_query": "",
             "products": [],
             "web_results": [],
@@ -158,7 +178,7 @@ def app_saturation_radar(
     )
 
     return {
-        "idea": query.query,
+        "idea": safe_query,
 
         "response": result.get(
             "result",
@@ -192,8 +212,22 @@ def app_saturation_radar_stream(
     if query.chat_id is not None:
         get_owned_chat(db, query.chat_id, current_user.id)
 
+    if query.resume is not None and query.thread_id:
+        safe_resume = _validate_or_raise(query.resume, mode="resume")
+        safe_query = query.query
+    else:
+        safe_query = _validate_or_raise(query.query, mode="idea")
+        safe_resume = query.resume
+
     return StreamingResponse(
-        stream_radar(query.query, current_user.id, query.chat_id),
+        stream_radar(
+            safe_query,
+            current_user.id,
+            query.chat_id,
+            thread_id=query.thread_id,
+            resume=safe_resume,
+            model=query.model,
+        ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -13,6 +13,7 @@ from models import User
 
 load_dotenv()
 
+# This file is basically used for User Authentication 
 JWT_SECRET = os.getenv("JWT_SECRET")
 
 if not JWT_SECRET or len(JWT_SECRET) < 32:

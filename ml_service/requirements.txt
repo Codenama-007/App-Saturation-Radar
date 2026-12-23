@@ -7,8 +7,14 @@ ddgs
 langgraph
 langchain
 langchain-groq
+langchain-openrouter
 email-validator
 sqlalchemy
 psycopg[binary]
 bcrypt
 pyjwt
+fastembed
+httpx
+httpx[http2]
+beautifulsoup4
+lxml
