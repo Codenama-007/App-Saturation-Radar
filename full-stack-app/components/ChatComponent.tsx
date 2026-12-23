@@ -348,18 +348,7 @@ const ChatComponent = () => {
 
                 {status === "loading" && (
                     <div className="flex items-center justify-center gap-2 py-16 text-sm text-[#8b949e]">
-                        <select
-                        aria-label="Model"
-                        value={model}
-                        disabled={streaming || status !== "ready"}
-                        onChange={(e) => setModel(e.target.value)}
-                        className="h-11 rounded-md border border-[#30363d] bg-[#161b22] px-3 text-xs text-[#f0f6fc] focus:border-[#58a6ff] focus:outline-none"
-                    >
-                        <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
-                        <option value="meta-llama/llama-3.1-8b-instruct">meta-llama/llama-3.1-8b-instruct</option>
-                    </select>
-
-                    <ButtonSpinner />
+                        <ButtonSpinner />
                         Loading chat...
                     </div>
                 )}
@@ -428,18 +417,7 @@ const ChatComponent = () => {
 
                                 {turn.streaming && turn.response && (
                                     <p className="flex items-center gap-2 text-xs text-[#8b949e]">
-                                        <select
-                        aria-label="Model"
-                        value={model}
-                        disabled={streaming || status !== "ready"}
-                        onChange={(e) => setModel(e.target.value)}
-                        className="h-11 rounded-md border border-[#30363d] bg-[#161b22] px-3 text-xs text-[#f0f6fc] focus:border-[#58a6ff] focus:outline-none"
-                    >
-                        <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
-                        <option value="meta-llama/llama-3.1-8b-instruct">meta-llama/llama-3.1-8b-instruct</option>
-                    </select>
-
-                    <ButtonSpinner />
+                                        <ButtonSpinner />
                                         {turn.step}
                                     </p>
                                 )}

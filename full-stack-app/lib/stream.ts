@@ -18,6 +18,8 @@ export type StreamField = "response" | "features"
 export type StreamEvent =
   | { type: "start"; idea: string }
   | { type: "step"; node: string }
+  | { type: "query"; search_query: string }
+  | { type: "interrupt"; thread_id: string; data: { question?: string; refined_description?: string } | null }
   | { type: "token"; field: StreamField; text: string }
   | { type: "text"; field: StreamField; text: string }
   | { type: "scoring"; data: Scoring }
