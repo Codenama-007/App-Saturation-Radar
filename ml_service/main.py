@@ -34,11 +34,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan = lifespan)
 
 
-# comma-separated frontend addresses, e.g. https://my-app.vercel.app (no trailing slash)
 ALLOWED_ORIGINS = [
-    origin.strip().rstrip("/")
-    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
-    if origin.strip()
+    "https://app-saturation-radar.vercel.app",  # your deployed frontend, no trailing slash
+    "http://localhost:3000",      # local development
 ]
 
 app.add_middleware(
